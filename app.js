@@ -301,7 +301,7 @@
   }
 
   function renderRegister() {
-    var units = ['寶雅', '鷹世服', '智崴科技'];
+    var units = ['寶雅', '鷹世服', '智崴科技', '帝商科技'];
     app.innerHTML = '<div class="login card" style="max-width:520px"><h1>新人註冊</h1>' +
       '<p class="hint">送出後由人資審核,通過才會開通帳號。審核通過後帳號是您的<b>姓名</b>、初始密碼是<b>民國出生年月日 7 碼</b>。</p>' +
       '<form id="rf" class="form" style="grid-template-columns:1fr">' +
@@ -830,7 +830,7 @@
     if ($('#sync')) $('#sync').onclick = function () {
       guard(async function () {
         var lines = [], bad = false;
-        for (var unit of ['寶雅', '鷹世服', '智崴科技']) {
+        for (var unit of ['寶雅', '鷹世服', '智崴科技', '帝商科技']) {
           toast('正在同步 ' + unit + '…(約需十幾秒)');
           try {
             var r = await call('sync.drive', { month: month, unit: unit });

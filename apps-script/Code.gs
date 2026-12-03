@@ -1345,8 +1345,17 @@ var SYNC_UNITS = {
   '寶雅': { file: '寶雅班表.xlsx', shiftOf: function (label) { return /^夜/.test(label) ? '寶雅夜班' : '寶雅早班'; } },
   '鷹世服': { file: '鷹世服班表.xlsx', shiftOf: function () { return '鷹世服早班'; } },
   // 智崴科技:班表依「店 + 班別代號」一列一列排(i-Ride 體驗中心、VOLARE 大港店),缺額是「缺額:店名」;layout:'store' 用 parseStoreRows_ 解析
-  '智崴科技': { file: '智崴科技班表.xlsx', layout: 'store' }
+  '智崴科技': { file: '智崴科技班表.xlsx', layout: 'store' },
+  // 帝商科技:班表版面同寶雅(早/夜班列)。班表上的列名一律是「早 8:00-17:00」,但有些日子到班時間不同,
+  // 在 DISHANG_DAY_SHIFT 指定「那一天」改用哪個班別(班別名稱含上下班時間,會自動補進「班別」工作表)。
+  '帝商科技': {
+    file: '帝商科技班表.xlsx',
+    shiftOf: function (label, date) { return /^夜/.test(label) ? '帝商科技夜班' : (DISHANG_DAY_SHIFT[date] || '帝商科技早班'); },
+    shiftDefs: [['帝商科技早班', '08:00', '17:00'], ['帝商科技夜班', '20:00', '05:00'], ['帝商科技早班 10:00-18:00', '10:00', '18:00'], ['帝商科技早班 09:00-17:00', '09:00', '17:00']]
+  }
 };
+// 日期 → 當天早班使用的班別(屏東建國店 12/21 10:00 到、12/22 09:00 到,各 8 小時)。不在表上的日期用「帝商科技早班」(8:00-17:00)
+var DISHANG_DAY_SHIFT = { '2026-12-21': '帝商科技早班 10:00-18:00', '2026-12-22': '帝商科技早班 09:00-17:00' };
 
 function syncDriveRoute_(u, p) {
   requireAdmin_(u);
@@ -1396,6 +1405,7 @@ function syncDriveUnit_(unit, month) {
   if (!sheetRows) return { unit: unit, month: month, sheet: '', shifts: 0, slots: 0, unmatched: [], note: '班表檔裡沒有 ' + month + ' 的分頁' };
   var parsed = cfg.layout === 'store' ? parseStoreRows_(unit, sheetRows.rows) : parseScheduleRows_(sheetRows.rows, 'Asia/Taipei', cfg.shiftOf);
   parsed.sheetName = sheetRows.name;
+  if (!parsed.shiftDefs && cfg.shiftDefs) parsed.shiftDefs = cfg.shiftDefs; // 單位自己宣告的班別(帝商科技),還沒建立就自動補上
 
   // 寫入前先確認用到的班別都已在「班別」工作表建立,避免寫到一半才報錯
   var have = {}, need = {};
@@ -1544,7 +1554,7 @@ function parseScheduleRows_(rows, tz, shiftOf) {
         if (!d || cell === '' || cell == null) continue;
         var name = String(cell).trim().replace(/[\(（][^\)）]*[\)）]?$/, '').replace(/\d+$/, '').trim();
         if (!name || /^[0-9.\-X×]+$/.test(name)) continue;
-        shifts.push({ date: d, name: name, shift: shiftOf(label) });
+        shifts.push({ date: d, name: name, shift: shiftOf(label, d) });
         var ak = d + '|' + kind0 + '|' + name;
         if (!assigned[ak]) assigned[ak] = true;
       }
@@ -1585,7 +1595,7 @@ function parseScheduleRows_(rows, tz, shiftOf) {
     else return;
     if (short <= 0) return;
     var pr = k.split('|');
-    slots.push({ date: pr[0], kind: pr[1], need: dd ? dd.need : null, assigned: avail[k] != null ? avail[k] : null, quota: Math.floor(short), shift: shiftOf(pr[1] === '夜' ? '夜 20:00-5:00' : '早 9:00-18:00') });
+    slots.push({ date: pr[0], kind: pr[1], need: dd ? dd.need : null, assigned: avail[k] != null ? avail[k] : null, quota: Math.floor(short), shift: shiftOf(pr[1] === '夜' ? '夜 20:00-5:00' : '早 9:00-18:00', pr[0]) });
   });
   return { shifts: shifts, slots: slots };
 }
