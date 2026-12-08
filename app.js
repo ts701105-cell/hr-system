@@ -303,7 +303,7 @@
   function renderRegister() {
     var units = ['寶雅', '鷹世服', '智崴科技', '帝商科技'];
     app.innerHTML = '<div class="login card" style="max-width:520px"><h1>新人註冊</h1>' +
-      '<p class="hint">送出後由人資審核,通過才會開通帳號。審核通過後帳號是您的<b>姓名</b>、初始密碼是<b>民國出生年月日 7 碼</b>。</p>' +
+      '<p class="hint">送出後由人資審核,通過才會開通帳號。<b>存摺只能使用郵局或國泰世華銀行,否則會被退回。</b>審核通過後帳號是您的<b>姓名</b>、初始密碼是<b>民國出生年月日 7 碼</b>。</p>' +
       '<form id="rf" class="form" style="grid-template-columns:1fr">' +
       field('rn', '姓名', '', 'text', 'required maxlength="20"') + field('rid', '身分證字號', '', 'text', 'required maxlength="10" autocomplete="off" style="text-transform:uppercase"') +
       field('rb', '出生日期', '', 'date', 'required') + field('rp', '手機號碼', '', 'tel', 'required maxlength="10" placeholder="09xxxxxxxx"') +
@@ -311,7 +311,7 @@
       '<div><label for="ru">申請單位</label><select id="ru" required><option value="">請選擇</option>' + units.map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select></div>' +
       '<div><label for="f1">身分證正面(僅限 JPG 圖檔)</label><input id="f1" type="file" accept="image/jpeg,.jpg,.jpeg" required></div>' +
       '<div><label for="f2">身分證反面(僅限 JPG 圖檔)</label><input id="f2" type="file" accept="image/jpeg,.jpg,.jpeg" required></div>' +
-      '<div><label for="f3">郵局或國泰世華銀行存摺封面(僅限 JPG 圖檔)</label><input id="f3" type="file" accept="image/jpeg,.jpg,.jpeg" required></div>' +
+      '<div><label for="f3">郵局或國泰世華銀行存摺封面(僅限 JPG 圖檔)</label><input id="f3" type="file" accept="image/jpeg,.jpg,.jpeg" required><p class="hint" style="margin:4px 0 0;color:#c0392b">存摺只能使用<b>郵局</b>或<b>國泰世華銀行</b>,使用其他銀行的存摺會被退回。</p></div>' +
       '<label style="display:flex;gap:8px;align-items:flex-start"><input id="rc" type="checkbox" style="width:auto;margin-top:4px"><span class="hint" style="margin:0">我已閱讀並同意:所填資料與證件僅供東慧公司辦理人員報到、勞健保加退保及薪資轉帳使用,由人資專人保管,不會公開;審核完成後證件檔案會刪除。</span></label>' +
       '<button class="primary" type="submit">送出申請</button></form>' +
       '<p class="hint"><a href="#" id="rback">← 回登入</a></p></div>';
