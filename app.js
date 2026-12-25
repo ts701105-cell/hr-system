@@ -12,6 +12,33 @@
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function fmtDate(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function curMonth() { var d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+  /* 班表預設期間:這星期一 ~ 一個月後的同一天;選了月份(month 有值)就只看那個月 */
+  function addDays(ds, n) { var p = ds.split('-'); return fmtDate(new Date(+p[0], +p[1] - 1, +p[2] + n)); }
+  function periodOf(month) {
+    if (month) return { month: month, from: month + '-01', to: month + '-' + pad(daysIn(month)), months: [month] };
+    var t = fmtDate(new Date()), p = t.split('-'), wd = (new Date(+p[0], +p[1] - 1, +p[2]).getDay() + 6) % 7;
+    var ny = +p[1] === 12 ? +p[0] + 1 : +p[0], nm = +p[1] === 12 ? 1 : +p[1] + 1, nmon = ny + '-' + pad(nm);
+    var from = addDays(t, -wd), to = nmon + '-' + pad(Math.min(+p[2], daysIn(nmon))), months = [];
+    [from, t, to].forEach(function (d) { var m = d.slice(0, 7); if (months.indexOf(m) < 0) months.push(m); });
+    return { month: '', from: from, sun: addDays(from, 6), today: t, to: to, months: months };
+  }
+  /** 把期間內各月份的資料一次讀回來合併 */
+  async function callPeriod(action, pd) {
+    var parts = await Promise.all(pd.months.map(function (m) { return call(action, { month: m }); }));
+    return [].concat.apply([], parts).filter(function (r) { return r.date >= pd.from && r.date <= pd.to; });
+  }
+  function md(d) { return +d.slice(5, 7) + '/' + +d.slice(8, 10); }
+  function periodBar(pd) {
+    return (pd.month ? '<button class="sm primary" id="pnow">回到這星期+未來一個月</button>' : '<span class="muted">' + md(pd.from) + '–' + md(pd.to) + '</span>') +
+      '<span class="row" style="flex-wrap:nowrap"><span class="muted" style="white-space:nowrap">其他月份</span><button class="sm" id="pm" aria-label="上個月">◀</button><input type="month" id="mon" value="' + esc(pd.month) + '" aria-label="查其他月份" title="查其他月份" style="width:auto"><button class="sm" id="nm" aria-label="下個月">▶</button></span>';
+  }
+  function bindPeriod(pd, go) {
+    function shift(k) { var p = (pd.month || curMonth()).split('-'); go(fmtDate(new Date(+p[0], +p[1] - 1 + k, 1)).slice(0, 7)); }
+    $('#mon').onchange = function () { go(this.value); };
+    $('#pm').onclick = function () { shift(-1); };
+    $('#nm').onclick = function () { shift(1); };
+    if ($('#pnow')) $('#pnow').onclick = function () { go(''); };
+  }
   function daysIn(month) { var p = month.split('-'); return new Date(+p[0], +p[1], 0).getDate(); }
   function toast(msg, isErr) {
     var t = document.getElementById('toast');
@@ -35,9 +62,9 @@
     var cls = { '核准': 'ok', '成功': 'ok', '已錄取': 'ok', '已通過': 'ok', '已報名': 'warn', '待簽核': 'warn', '待審核': 'warn', '已退件': 'bad', '駁回': 'bad', '超出範圍': 'bad', '撤回': '' }[status] || '';
     return '<span class="badge ' + cls + '">' + esc(status) + '</span>';
   }
-  function table(head, rows, empty) {
+  function table(head, rows, empty, cls) {
     if (!rows.length) return '<div class="empty">' + esc(empty || '沒有資料') + '</div>';
-    return '<div class="tablewrap"><table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') +
+    return '<div class="tablewrap"><table' + (cls ? ' class="' + cls + '"' : '') + '><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') +
       '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
   }
   var dlg = document.getElementById('dlg');
@@ -676,9 +703,9 @@
 
   /* ---------- 排班 ---------- */
   async function viewSchedule(main) {
-    var month = (viewSchedule.month = viewSchedule.month || curMonth());
+    var month = viewSchedule.month || '', pd = periodOf(month);
     var canEdit = user.role !== 'employee';
-    var res = await Promise.all([call('shifts.list', { month: month }), call('shifts.types'), canEdit ? call('employees.list') : Promise.resolve([])]);
+    var res = await Promise.all([callPeriod('shifts.list', pd), call('shifts.types'), canEdit ? call('employees.list') : Promise.resolve([])]);
     var shifts = res[0], types = res[1];
     var allEmps = res[2].filter(function (e) { return e.status === '在職' && (user.role === 'admin' || e.id !== user.id); });
     /* 派駐單位 = 員工的「部門」欄(例如 寶雅、鷹世服);可依單位篩選員工,並只顯示該單位可用的班別 */
@@ -687,36 +714,51 @@
     var unit = units.indexOf(viewSchedule.unit) >= 0 ? viewSchedule.unit : '';
     var emps = unit ? allEmps.filter(function (e) { return e.dept === unit; }) : allEmps;
     if (unit) types = types.filter(function (t) { return !t.unit || t.unit === unit; });
-    var n = daysIn(month), WD = ['日', '一', '二', '三', '四', '五', '六'];
+    var days = []; for (var dd = pd.from; dd <= pd.to; dd = addDays(dd, 1)) days.push(dd);
+    var WD = ['日', '一', '二', '三', '四', '五', '六'];
     var map = {}; shifts.forEach(function (s) { map[s.date + '|' + s.empId] = s.shift; });
     var dirty = {};
 
     var unitSel = (canEdit && units.length) ? '<select id="unit" style="width:auto"><option value="">全部單位</option>' +
       units.map(function (u) { return '<option' + (u === unit ? ' selected' : '') + '>' + esc(u) + '</option>'; }).join('') + '</select>' : '';
-    var head = '<div class="row"><h2 style="margin:0">' + (canEdit ? '排班狀態' : '排班狀況') + '</h2><div class="spacer"></div>' + unitSel + '<button class="sm" id="pm">◀</button><input type="month" id="mon" value="' + esc(month) + '" style="width:auto"><button class="sm" id="nm">▶</button>' +
+    var head = '<div class="row"><h2 style="margin:0">' + (canEdit ? '排班狀態' : '排班狀況') + '</h2><div class="spacer"></div>' + unitSel + periodBar(pd) +
       (canEdit ? '<button class="primary" id="sv" disabled>儲存排班</button>' : '') + '</div>';
 
     var body = '';
     if (canEdit) {
-      var th = '<th class="name">員工</th>'; for (var d = 1; d <= n; d++) { var dt = new Date(month + '-' + pad(d)); th += '<th class="' + (dt.getDay() % 6 === 0 ? 'we' : '') + '">' + d + '<br>' + WD[dt.getDay()] + '</th>'; }
+      var th = '<th class="name">員工</th>'; days.forEach(function (ds) { var w = new Date(ds).getDay(); th += '<th class="' + (w % 6 === 0 ? 'we' : '') + '">' + md(ds) + '<br>' + WD[w] + '</th>'; });
       var rows = emps.map(function (e) {
         var tds = '<td class="name">' + esc(e.name) + '</td>';
-        for (var d2 = 1; d2 <= n; d2++) {
-          var ds = month + '-' + pad(d2), cur = map[ds + '|' + e.id] || '', we = new Date(ds).getDay() % 6 === 0;
+        days.forEach(function (ds) {
+          var cur = map[ds + '|' + e.id] || '', we = new Date(ds).getDay() % 6 === 0;
           tds += '<td class="' + (we ? 'we' : '') + '"><select data-d="' + ds + '" data-e="' + esc(e.id) + '"><option value=""></option>' +
             types.map(function (t) { return '<option' + (t.name === cur ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') + '</select></td>';
-        }
+        });
         return '<tr>' + tds + '</tr>';
       });
       body = '<div class="card tablewrap"><table class="sched"><thead><tr>' + th + '</tr></thead><tbody>' + (rows.join('') || '<tr><td>沒有可排班的員工</td></tr>') + '</tbody></table></div>' +
         '<p class="hint">班別:' + types.map(function (t) { return esc(t.name) + (t.start ? '(' + esc(t.start) + '–' + esc(t.end) + ')' : ''); }).join('、') + '。選空白代表清除排班。</p>';
     } else {
       var mine = shifts.filter(function (s) { return s.empId === user.id; }).sort(function (a, b) { return a.date < b.date ? -1 : 1; });
-      body = '<p class="hint">上班日當天(含)以前都可以按「取消」,取消時必須填寫原因,取消後名額會還給別人;日期已過請聯絡主管。</p><div class="card">' + table(['日期', '星期', '班別', '上班', '下班', ''], mine.map(function (s, i) {
-        var open = new Date(s.date + 'T23:59:59+08:00').getTime() >= Date.now();
-        var btn = open ? '<button class="sm danger" data-x="' + i + '">取消</button>' : '';
-        return '<tr><td>' + esc(s.date) + '</td><td>' + WD[new Date(s.date).getDay()] + '</td><td>' + esc(s.shift) + '</td><td>' + esc(s.start) + '</td><td>' + esc(s.end) + '</td><td>' + btn + '</td></tr>';
-      }), '本月尚無排班') + '</div>';
+      var row = function (date, s, i) {
+        var btn = s && new Date(s.date + 'T23:59:59+08:00').getTime() >= Date.now() ? '<button class="sm danger" data-x="' + i + '">取消</button>' : '';
+        return '<tr class="' + (date === pd.today ? 'today' : '') + '"><td>' + md(date) + '(' + WD[new Date(date).getDay()] + ')' + (date === pd.today ? ' <b>今天</b>' : '') + '</td><td>' + (s ? esc(s.shift) : '<span class="muted">沒有排班</span>') + '</td><td>' + (s && s.start ? esc(s.start) + '–' + esc(s.end) : '') + '</td><td>' + btn + '</td></tr>';
+      };
+      var cols = ['日期', '班別', '時間', ''], list = function (from, to, empty) {
+        return table(cols, mine.map(function (s, i) { return s.date >= from && s.date <= to ? row(s.date, s, i) : ''; }).filter(Boolean), empty, 'cards sch');
+      };
+      body = '<p class="hint">上班日當天(含)以前都可以按「取消」,取消時必須填寫原因,取消後名額會還給別人;日期已過請聯絡主管。</p>';
+      if (month) body += '<div class="card">' + list(pd.from, pd.to, '這個月沒有排班') + '</div>';
+      else {
+        /* 這星期:一到日七天都列出來,沒排班的日子也看得到 */
+        var week = [];
+        days.slice(0, 7).forEach(function (d) {
+          var hit = mine.map(function (s, i) { return s.date === d ? row(d, s, i) : ''; }).filter(Boolean);
+          week = week.concat(hit.length ? hit : [row(d, null, -1)]);
+        });
+        body += '<div class="card"><h3>這星期 ' + md(pd.from) + '–' + md(pd.sun) + '</h3>' + table(cols, week, '', 'cards sch') + '</div>' +
+          '<div class="card"><h3>下星期起到 ' + md(pd.to) + '</h3>' + list(addDays(pd.sun, 1), pd.to, '還沒有排班') + '</div>';
+      }
       setTimeout(function () {
         document.querySelectorAll('[data-x]').forEach(function (b) {
           b.onclick = function () {
@@ -732,10 +774,8 @@
     main.innerHTML = head + body;
 
     function go(m) { viewSchedule.month = m; viewSchedule(main).catch(function (e) { toast(e.message, true); }); }
-    $('#mon').onchange = function () { if (this.value) go(this.value); };
+    bindPeriod(pd, go);
     if ($('#unit')) $('#unit').onchange = function () { viewSchedule.unit = this.value; go(month); };
-    $('#pm').onclick = function () { var p = month.split('-'); go(fmtDate(new Date(+p[0], +p[1] - 2, 1)).slice(0, 7)); };
-    $('#nm').onclick = function () { var p = month.split('-'); go(fmtDate(new Date(+p[0], +p[1], 1)).slice(0, 7)); };
     if (canEdit) {
       document.querySelectorAll('.sched select').forEach(function (s) {
         s.onchange = function () {
@@ -756,28 +796,24 @@
 
   /* ---------- 排班報名 ---------- */
   async function viewSignup(main) {
-    var month = (viewSignup.month = viewSignup.month || curMonth());
+    var month = viewSignup.month || '', pd = periodOf(month);
     var mgr = user.role !== 'employee';
     var WD = ['日', '一', '二', '三', '四', '五', '六'];
     function dlabel(d) { return esc(d.slice(5).replace('-', '/')) + '(' + WD[new Date(d).getDay()] + ')'; }
     function tlabel(s) { return esc(s.shift) + (s.start ? '(' + esc(s.start) + '–' + esc(s.end) + ')' : ''); }
-    var bar = '<div class="row"><h2 style="margin:0">排班報名</h2><div class="spacer"></div><button class="sm" id="pm">◀</button><input type="month" id="mon" value="' + esc(month) + '" style="width:auto"><button class="sm" id="nm">▶</button></div>';
+    var bar = '<div class="row"><h2 style="margin:0">排班報名</h2><div class="spacer"></div>' + periodBar(pd) + '</div>';
     function go(m) { viewSignup.month = m; viewSignup(main).catch(function (e) { toast(e.message, true); }); }
-    function bindBar() {
-      $('#mon').onchange = function () { if (this.value) go(this.value); };
-      $('#pm').onclick = function () { var p = month.split('-'); go(fmtDate(new Date(+p[0], +p[1] - 2, 1)).slice(0, 7)); };
-      $('#nm').onclick = function () { var p = month.split('-'); go(fmtDate(new Date(+p[0], +p[1], 1)).slice(0, 7)); };
-    }
+    function bindBar() { bindPeriod(pd, go); }
 
     if (!mgr) {
-      var slots = await call('signup.open', { month: month });
+      var slots = await callPeriod('signup.open', pd);
       var hint = user.dept ? '您的所屬單位:<b>' + esc(user.dept) + '</b>。同一天只能報名一個班;寶雅依開放時間報名(優先名單較早開放)。' + (noticeLink(user.dept) ? ' ' + noticeLink(user.dept) + '。' : '') : '您尚未設定所屬單位,請聯絡人資。';
       main.innerHTML = bar + '<p class="hint">' + hint + '</p><div class="card">' + table(['日期', '班別', '單位', '尚餘缺額', '狀態', ''], slots.map(function (s, i) {
         var full = s.quota <= 0;
         var st = s.mine === '已錄取' ? badge('已錄取') : s.mine ? badge('已報名') : full ? '<span class="badge bad">額滿</span>' : '';
         var btn = s.mine ? '<button class="sm danger" data-c="' + i + '">取消報名</button>' : (!s.mine && !full ? (s.open === false ? '<span class="muted">' + esc(s.openAt) + ' 開放</span>' : '<button class="sm primary" data-a="' + i + '">報名</button>') : '');
         return '<tr><td>' + dlabel(s.date) + '</td><td>' + tlabel(s) + '</td><td>' + esc(s.unit) + '</td><td>' + s.quota + '</td><td>' + st + '</td><td>' + btn + '</td></tr>';
-      }), '這個月目前沒有開放報名的班') + '</div>';
+      }), '目前沒有開放報名的班', 'cards sgn') + '</div>';
       bindBar();
       function act(sel, action, msg) {
         document.querySelectorAll(sel).forEach(function (b) {
@@ -802,20 +838,20 @@
       return;
     }
 
-    var res = await Promise.all([call('signup.open', { month: month }), call('signup.list', { month: month }), call('shifts.types'), call('employees.list')]);
+    var res = await Promise.all([callPeriod('signup.open', pd), callPeriod('signup.list', pd), call('shifts.types'), call('employees.list')]);
     var qslots = res[0], list = res[1], types = res[2].filter(function (t) { return t.start; }), emps = res[3];
     var units = [];
     emps.forEach(function (e) { if (e.dept && units.indexOf(e.dept) < 0) units.push(e.dept); });
     qslots.forEach(function (s) { if (units.indexOf(s.unit) < 0) units.push(s.unit); });
     var dirty = {};
 
-    var syncBar = user.role === 'admin' ? '<div class="row" style="gap:8px;margin-bottom:8px"><button id="sync">從雲端硬碟同步 ' + esc(month) + ' 班表</button>' +
+    var syncBar = user.role === 'admin' ? '<div class="row" style="gap:8px;margin-bottom:8px"><button id="sync">從雲端硬碟同步 ' + esc(month || curMonth()) + ' 班表</button>' +
       '<span class="hint">讀取寶雅、鷹世服、智崴科技班表,更新「名額」(這個按鈕只讀取班表,不會改動檔案)</span></div>' : '';
     var quotaCard = '<div class="card"><h3>名額設定</h3>' + syncBar + table(['日期', '班別', '單位', '已報名', '尚餘缺額'], qslots.map(function (s, i) {
       return '<tr><td>' + dlabel(s.date) + '</td><td>' + tlabel(s) + '</td><td>' + esc(s.unit) + '</td><td>' + s.count + '</td><td><input type="number" min="0" max="500" value="' + s.quota + '" data-q="' + i + '" style="width:80px"></td></tr>';
-    }), '這個月還沒有設定名額') + '<div class="row" style="margin-top:8px"><div class="spacer"></div><button class="primary" id="qsv" disabled>儲存名額(填 0 = 移除)</button></div>' +
+    }), '這段期間還沒有設定名額') + '<div class="row" style="margin-top:8px"><div class="spacer"></div><button class="primary" id="qsv" disabled>儲存名額(填 0 = 移除)</button></div>' +
       '<h3 style="margin-top:16px">新增名額</h3><div class="row" style="flex-wrap:wrap;gap:8px;align-items:flex-end">' +
-      '<div><label for="n_d">日期</label><input id="n_d" type="date" value="' + esc(month) + '-01"></div>' +
+      '<div><label for="n_d">日期</label><input id="n_d" type="date" value="' + esc(month ? month + '-01' : pd.today) + '"></div>' +
       '<div><label for="n_u">單位</label><input id="n_u" list="n_ul" value="' + esc(units[0] || '') + '"><datalist id="n_ul">' + units.map(function (u) { return '<option value="' + esc(u) + '">'; }).join('') + '</datalist></div>' +
       '<div><label for="n_s">班別</label><select id="n_s">' + types.map(function (t) { return '<option value="' + esc(t.name) + '">' + esc(t.name) + '(' + esc(t.start) + '–' + esc(t.end) + ')</option>'; }).join('') + '</select></div>' +
       '<div><label for="n_q">需求人數</label><input id="n_q" type="number" min="1" max="500" value="5" style="width:90px"></div>' +
@@ -824,7 +860,7 @@
     var listCard = '<div class="card"><h3>報名名單(報名即錄取)</h3>' +
       table(['日期', '班別', '單位', '員工', '狀態', '報名時間'], list.map(function (r) {
         return '<tr><td>' + dlabel(r.date) + '</td><td>' + esc(r.shift) + '</td><td>' + esc(r.unit) + '</td><td>' + esc(r.name) + '(' + esc(r.empId) + ')</td><td>' + badge(r.status) + '</td><td>' + esc(r.time) + '</td></tr>';
-      }), '這個月還沒有人報名') + '</div>';
+      }), '這段期間還沒有人報名') + '</div>';
     main.innerHTML = bar + quotaCard + listCard;
     bindBar();
 
@@ -834,7 +870,7 @@
         for (var unit of ['寶雅', '鷹世服', '智崴科技', '帝商科技']) {
           toast('正在同步 ' + unit + '…(約需十幾秒)');
           try {
-            var r = await call('sync.drive', { month: month, unit: unit });
+            var r = await call('sync.drive', { month: month || curMonth(), unit: unit });
             lines.push('<li><b>' + esc(unit) + '</b>:' + (r.note ? esc(r.note) : '排班 ' + r.shifts + ' 筆、名額 ' + r.slots + ' 筆(分頁 ' + esc(r.sheet) + ')') +
               (r.unmatched && r.unmatched.length ? '<br><span style="color:#b45309">找不到對應員工、未寫入:' + esc(r.unmatched.join('、')) + '</span>' : '') +
               (r.pruned && r.pruned.length ? '<br><span style="color:#b45309">班表上已移除、網站同步取消:' + esc(r.pruned.join('、')) + '</span>' : '') +
@@ -864,7 +900,7 @@
         if (!val('n_d') || !val('n_u').trim() || !val('n_s')) throw new Error('請填日期、單位與班別');
         await call('signup.quota.save', { items: [{ date: val('n_d'), unit: val('n_u').trim(), shift: val('n_s'), quota: Number(val('n_q')) }] });
         toast('已新增名額');
-        var m = val('n_d').slice(0, 7); if (m !== month) viewSignup.month = m;
+        var nd = val('n_d'); if (nd < pd.from || nd > pd.to) viewSignup.month = nd.slice(0, 7);
         viewSignup(main);
       }, this);
     };
