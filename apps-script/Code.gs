@@ -1367,10 +1367,21 @@ function syncDriveRoute_(u, p) {
 
 /** 給時間驅動觸發程序用:同步本月兩個單位 */
 function syncDriveDaily() {
-  var month = today_().slice(0, 7);
+  var month = today_().slice(0, 7), nx = nextMonthWindow_();
   Object.keys(SYNC_UNITS).forEach(function (unit) {
     try { Logger.log(JSON.stringify(syncDriveUnit_(unit, month))); } catch (e) { Logger.log(unit + ' 同步失敗: ' + e.message); }
+    if (nx) try { Logger.log(JSON.stringify(syncDriveUnit_(unit, nx.month, nx.maxDate))); } catch (e) { Logger.log(unit + ' 下月同步失敗: ' + e.message); }
   });
+}
+
+/** 下個月要一起同步的範圍:今天起 14 天內若跨到下個月,回傳 {month:'yyyy-MM', maxDate:'yyyy-MM-dd'};沒跨月回傳 null。
+ *  跨月那一週(例如 12/28-1/3)報名時,名字是寫進「下個月」的分頁(班表202701),所以名額也要從下個月分頁算,
+ *  否則會一直用本月分頁那一欄(沒有新名字)重算,名額被重設、超額報名。 */
+function nextMonthWindow_() {
+  var t = new Date(today_() + 'T00:00:00Z');
+  var end = Utilities.formatDate(new Date(t.getTime() + 14 * 86400000), 'UTC', 'yyyy-MM-dd');
+  var month = today_().slice(0, 7);
+  return end.slice(0, 7) > month ? { month: end.slice(0, 7), maxDate: end } : null;
 }
 
 /** 給時間驅動觸發程序用(建議每 15 分鐘):只有班表 .xlsx 的「最後修改時間」變了才同步,沒變就直接結束。
@@ -1389,14 +1400,18 @@ function syncDriveIfChanged() {
     var lock = LockService.getScriptLock();
     if (!lock.tryLock(30000)) return; // 有人正在操作系統,下一輪再檢查
     try {
-      Logger.log(JSON.stringify(syncDriveUnit_(unit, month))); props.setProperty(key, stamp);
+      Logger.log(JSON.stringify(syncDriveUnit_(unit, month)));
+      var nx = nextMonthWindow_(); // 跨月那一週:下個月的日期從下個月分頁同步(報名就是寫進那個分頁)
+      if (nx) Logger.log(JSON.stringify(syncDriveUnit_(unit, nx.month, nx.maxDate)));
+      props.setProperty(key, stamp);
     } catch (e) { Logger.log(unit + ' 同步失敗: ' + e.message); }
     finally { try { lock.releaseLock(); } catch (x) { /* 未持有鎖 */ } }
   });
 }
 
-function syncDriveUnit_(unit, month) {
+function syncDriveUnit_(unit, month, maxDate) {
   var cfg = SYNC_UNITS[unit];
+  var inRange = function (d) { d = String(d); return d.slice(0, 7) === month && (!maxDate || d <= maxDate); };
   var sf = schedFile_(cfg);
   if (!sf) throw new Error('資料夾裡找不到「' + cfg.file.replace(/\.xlsx$/, '') + '」(Google 試算表)或「' + cfg.file + '」');
   var want = month.replace('-', '');
@@ -1405,6 +1420,9 @@ function syncDriveUnit_(unit, month) {
   if (!sheetRows) return { unit: unit, month: month, sheet: '', shifts: 0, slots: 0, unmatched: [], note: '班表檔裡沒有 ' + month + ' 的分頁' };
   var parsed = cfg.layout === 'store' ? parseStoreRows_(unit, sheetRows.rows) : parseScheduleRows_(sheetRows.rows, 'Asia/Taipei', cfg.shiftOf);
   parsed.sheetName = sheetRows.name;
+  // 分頁裡常有跨月那一週的別月日期(例如班表202612 也有 1/1-1/3),那幾欄不會更新(報名寫進別的分頁),只採用本分頁月份內的日期
+  parsed.shifts = parsed.shifts.filter(function (x) { return inRange(x.date); });
+  parsed.slots = parsed.slots.filter(function (x) { return inRange(x.date); });
   if (!parsed.shiftDefs && cfg.shiftDefs) parsed.shiftDefs = cfg.shiftDefs; // 單位自己宣告的班別(帝商科技),還沒建立就自動補上
 
   // 寫入前先確認用到的班別都已在「班別」工作表建立,避免寫到一半才報錯
@@ -1438,18 +1456,18 @@ function syncDriveUnit_(unit, month) {
   // 班表上已經沒有缺額的班(補滿了)→ 名額歸 0 移除,網頁上的「尚餘缺額」才會和班表一致
   var keep = {};
   parsed.slots.forEach(function (q) { keep[q.date + '|' + q.shift] = true; });
-  var stale = readObjs_(SHEETS.SLOT).filter(function (r) { return r['單位'] === unit && String(r['日期']).slice(0, 7) === month && !keep[r['日期'] + '|' + r['班別']]; })
-    .map(function (r) { return { date: String(r['日期']), unit: unit, shift: r['班別'], quota: 0 }; });
+  var stale = readObjs_(SHEETS.SLOT).filter(function (r) { return r['單位'] === unit && inRange(dstr_(r['日期'])) && !keep[dstr_(r['日期']) + '|' + r['班別']]; })
+    .map(function (r) { return { date: dstr_(r['日期']), unit: unit, shift: r['班別'], quota: 0 }; });
   for (var k = 0; k < stale.length; k += 250) signupQuotaSave_(admin, { items: stale.slice(k, k + 250) });
   for (var i = 0; i < items.length; i += 400) shiftsSave_(admin, { items: items.slice(i, i + 400) });
   for (var j = 0; j < parsed.slots.length; j += 250) signupQuotaSave_(admin, { items: parsed.slots.slice(j, j + 250).map(function (q) { return { date: q.date, unit: unit, shift: q.shift, quota: q.quota }; }) });
-  var pr = pruneRemovedShifts_(unit, month, parsed.shifts); // 班表上被手動拿掉的人,網站的排班/報名也一併移除
+  var pr = pruneRemovedShifts_(unit, month, parsed.shifts, maxDate); // 班表上被手動拿掉的人,網站的排班/報名也一併移除
   return { unit: unit, month: month, sheet: parsed.sheetName, shifts: items.length, slots: parsed.slots.length, unmatched: Object.keys(unmatched), pruned: pr.removed, pruneNote: pr.note || '' };
 }
 
 /** 班表(Drive)為準:本月「明天以後」的班,網站「排班」有、班表上卻已經沒有這個名字的 → 刪掉排班,並刪掉同人同日同單位的報名紀錄。
  *  名額不在這裡加減(同步時名額本來就依班表重算)。保護:班表讀不到任何人名、或要刪的超過 30 筆(可能是班表格式異常)就整個略過。 */
-function pruneRemovedShifts_(unit, month, sheetShifts) {
+function pruneRemovedShifts_(unit, month, sheetShifts, maxDate) {
   if (!sheetShifts.length) return { removed: [], note: '班表上讀不到任何人名,略過清理' };
   var today = today_(), present = {};
   sheetShifts.forEach(function (x) { present[x.date + '|' + x.name] = true; });
@@ -1458,7 +1476,7 @@ function pruneRemovedShifts_(unit, month, sheetShifts) {
   var vals = sh.getRange(2, 1, n - 1, 6).getValues(), cand = [];
   vals.forEach(function (r, i) {
     var d = dstr_(r[0]);
-    if (d > today && d.slice(0, 7) === month && String(r[3]).indexOf(unit) === 0 && !present[d + '|' + String(r[2]).trim()]) cand.push({ row: i + 2, date: d, id: String(r[1]), name: String(r[2]) });
+    if (d > today && d.slice(0, 7) === month && (!maxDate || d <= maxDate) && String(r[3]).indexOf(unit) === 0 && !present[d + '|' + String(r[2]).trim()]) cand.push({ row: i + 2, date: d, id: String(r[1]), name: String(r[2]) });
   });
   if (!cand.length) return { removed: [] };
   if (cand.length > 30) return { removed: [], note: '要清理的有 ' + cand.length + ' 筆,超過 30 筆,可能是班表格式異常,已略過' };
@@ -1792,6 +1810,25 @@ function xlsxSetCell_(xml, ref, text) {
   return xml.replace(rowRe, function () { return '<row ' + attrs.replace(/^\s+/, '') + '>' + newInner + '</row>'; });
 }
 
+/** 報名寫入前再檢查一次:要寫入的那個分頁、那一天那一欄的「缺額」列(可出勤 − 需求)。>= 0 代表已經補滿 → 擋下。
+ *  網站名額表是同步算出來的,可能過時;以實際要寫入的分頁為準,避免超額。讀不到缺額列(或不是數字)就不擋。 */
+function checkGapBeforeWrite_(rows, ref, date) {
+  var cl = String(ref).match(/^([A-Z]+)(\d+)$/);
+  if (!cl) return;
+  var col = 0;
+  for (var i = 0; i < cl[1].length; i++) col = col * 26 + (cl[1].charCodeAt(i) - 64);
+  col -= 1;
+  var need = null, gap = null;
+  for (var ri = Number(cl[2]); ri < rows.length; ri++) {
+    var lb = String(rows[ri][0] == null ? '' : rows[ri][0]).trim();
+    if (lb === '日期') break;
+    if (need === null && /(需求|預計)支援人數/.test(lb)) need = rows[ri][col];
+    else if (gap === null && /缺額/.test(lb)) { gap = rows[ri][col]; break; }
+  }
+  // 只在班表有填需求人數時才擋(沒填需求的日子可能是主管在網站手動開的名額)
+  if (typeof need === 'number' && need > 0 && typeof gap === 'number' && gap >= 0) throw new Error('名額已滿(班表 ' + date + ' 已補滿)');
+}
+
 /** 在班表列(二維陣列)裡找要寫入/清除的儲存格。
  *  新增:同一週區塊、該日期那一欄、同類班別(早/夜)列中「第一個空白格」;該日期任何班別已有同名就丟錯。
  *  清除(remove):找到該名字所在格。回傳 {ref} 或 null(清除時找不到)。 */
@@ -1832,6 +1869,7 @@ function writeBackNative_(unit, cfg, file, folder, date, shift, name, remove) {
   var plan = cfg.layout === 'store' ? planStoreCell_(sheet.rows, merged, unit, date, shift, name, remove, freeFn)
     : planScheduleCell_(sheet.rows, merged, date, kind, name, remove, freeFn);
   if (!plan) return;
+  if (!remove && cfg.layout !== 'store') checkGapBeforeWrite_(sheet.rows, plan.ref, date);
   var props = PropertiesService.getScriptProperties(), bkKey = 'backup_' + unit;
   if (Date.now() - Number(props.getProperty(bkKey) || 0) > 30 * 60000) { // 同單位 30 分鐘內只備份一次
     var bf = folder.getFoldersByName('班表備份');
@@ -1871,6 +1909,7 @@ function writeBackSchedule_(unit, date, shift, name, remove) {
   var plan = cfg.layout === 'store' ? planStoreCell_(sheet.rows, xlsxMergedRanges_(xml), unit, date, shift, name, remove, freeFn)
     : planScheduleCell_(sheet.rows, xlsxMergedRanges_(xml), date, kind, name, remove, freeFn);
   if (!plan) return; // 取消時班表上已找不到這個名字,不用處理
+  if (!remove && cfg.layout !== 'store') checkGapBeforeWrite_(sheet.rows, plan.ref, date);
   var newXml = xlsxSetCell_(xml, plan.ref, remove ? '' : name);
   // 同步更新該區塊下方「可出勤人數」「缺額」兩列的快取值,讓班表和網頁的尚餘缺額維持一致
   var cl = plan.ref.match(/^([A-Z]+)(\d+)$/), delta = remove ? -1 : 1, hasAvail = false, hasGap = false;
